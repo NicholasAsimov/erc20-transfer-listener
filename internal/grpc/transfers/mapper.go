@@ -7,12 +7,8 @@ import (
 )
 
 func MapTransferToProto(t *storage.Transfer) *pb.Transfer {
-	var seenAt *timestamppb.Timestamp
-	if t.SeenAt != nil {
-		seenAt = timestamppb.New(*t.SeenAt)
-	}
-
 	return &pb.Transfer{
+		ChainId:      t.ChainID,
 		TxHash:       t.TxHash,
 		LogIndex:     uint32(t.LogIndex),
 		BlockNumber:  t.BlockNumber,
@@ -21,6 +17,6 @@ func MapTransferToProto(t *storage.Transfer) *pb.Transfer {
 		From:         t.From,
 		To:           t.To,
 		Value:        t.Value,
-		SeenAt:       seenAt,
+		SeenAt:       timestamppb.New(t.SeenAt),
 	}
 }

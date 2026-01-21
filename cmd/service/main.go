@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/NicholasAsimov/erc20-transfer-listener/internal/config"
 	"github.com/NicholasAsimov/erc20-transfer-listener/internal/eth"
@@ -43,8 +44,16 @@ func main() {
 	}
 	defer ethClient.Close()
 
-	// Initialize indexer
-	proc := indexer.NewProcessor(ethClient, store, logger, cfg.Ethereum.TokenAddress)
+	// Get chain ID from network
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	chainID, err := ethClient.GetClient().NetworkID(ctx)
+	cancel()
+	if err != nil {
+		logger.Fatal("Failed to get network ID", zap.Error(err))
+	}
+
+	// Initialize indexer with chainID
+	proc := indexer.NewProcessor(ethClient, store, logger, cfg.Ethereum.TokenAddress, chainID.Uint64())
 
 	// Initialize gRPC server
 	grpcServer, err := grpc.NewServer(cfg.GRPC.Port, store, logger)
@@ -53,7 +62,7 @@ func main() {
 	}
 
 	// Start listening for transfers
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel = context.WithCancel(context.Background())
 	defer cancel()
 
 	go proc.Start(ctx)

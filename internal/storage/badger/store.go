@@ -25,20 +25,38 @@ func NewStore(path string) (*Store, error) {
 }
 
 func (s *Store) SaveTransfer(ctx context.Context, transfer *storage.Transfer) error {
-	key := fmt.Sprintf("transfer:%s:%d", transfer.TxHash, transfer.LogIndex)
+	// Dedup key: chainID:txHash:logIndex
+	key := fmt.Sprintf("transfer:%d:%s:%d", transfer.ChainID, transfer.TxHash, transfer.LogIndex)
 
 	return s.db.Update(func(txn *badgerdb.Txn) error {
 		// Check if already exists
-		_, err := txn.Get([]byte(key))
+		existing, err := txn.Get([]byte(key))
 		if err == nil {
-			// Already exists, skip
+			// Log entry exists; check blockHash for reorg detection
+			data, err := existing.ValueCopy(nil)
+			if err != nil {
+				return err
+			}
+			var existingTransfer storage.Transfer
+			if err := json.Unmarshal(data, &existingTransfer); err != nil {
+				return err
+			}
+			if existingTransfer.BlockHash != transfer.BlockHash {
+				// Reorg detected: blockHash differs. Overwrite with new entry.
+				data, err := json.Marshal(transfer)
+				if err != nil {
+					return err
+				}
+				return txn.Set([]byte(key), data)
+			}
+			// Same blockHash, already have it
 			return nil
 		}
 		if err != badgerdb.ErrKeyNotFound {
 			return err
 		}
 
-		// Save transfer
+		// New entry, save it
 		data, err := json.Marshal(transfer)
 		if err != nil {
 			return err
