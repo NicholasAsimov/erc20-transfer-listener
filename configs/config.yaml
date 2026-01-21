@@ -1,0 +1,17 @@
+# Ethereum Configuration
+ethereum:
+  # WebSocket RPC endpoint (Infura, Alchemy, or local node)
+  wsurl: "ws://localhost:8545"
+  
+  # Token address to listen for transfers (USDT on mainnet as example)
+  tokenaddress: "0xdAC17F958D2ee523a2206206994597C13D831ec7"
+
+# gRPC Server Configuration
+grpc:
+  # Server port
+  port: 50051
+
+# Data Storage Configuration
+data:
+  # Path to BadgerDB data directory
+  path: "./data"

@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+package transfers.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/NicholasAsimov/erc20-transfer-listener/api/proto/transfers/v1;transfersv1";
+
+// Transfer represents an ERC20 token transfer event
+message Transfer {
+  string tx_hash = 1;
+  uint32 log_index = 2;
+  uint64 block_number = 3;
+  string block_hash = 4;
+  string token_address = 5;
+  string from = 6;
+  string to = 7;
+  string value = 8;
+  google.protobuf.Timestamp seen_at = 9;
+}
+
+// ListTransfersRequest requests transfers for a block range
+message ListTransfersRequest {
+  uint64 from_block = 1;
+  uint64 to_block = 2;
+}
+
+// ListTransfersResponse returns transfers for a block range
+message ListTransfersResponse {
+  repeated Transfer transfers = 1;
+}
+
+// GetTransfersByTxRequest requests all transfers for a transaction
+message GetTransfersByTxRequest {
+  string tx_hash = 1;
+}
+
+// GetTransfersByTxResponse returns all transfers for a transaction
+message GetTransfersByTxResponse {
+  repeated Transfer transfers = 1;
+}
+
+// TransfersService provides access to ERC20 transfer events
+service TransfersService {
+  // ListTransfers returns Transfer events for a block range
+  rpc ListTransfers(ListTransfersRequest) returns (ListTransfersResponse);
+  
+  // GetTransfersByTx returns all Transfer events for a transaction
+  rpc GetTransfersByTx(GetTransfersByTxRequest) returns (GetTransfersByTxResponse);
+}
