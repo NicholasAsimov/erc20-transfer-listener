@@ -1,6 +1,7 @@
 package badger
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,7 +12,11 @@ import (
 	badgerdb "github.com/dgraph-io/badger/v4"
 )
 
-const transferPrefix = "transfer:"
+const (
+	transferPrefix   = "transfer:"
+	blockIndexPrefix = "blockidx:"
+	lastBlockKey     = "lastblock"
+)
 
 type Store struct {
 	db *badgerdb.DB
@@ -30,6 +35,8 @@ func NewStore(path string) (*Store, error) {
 func (s *Store) SaveTransfer(ctx context.Context, transfer *storage.Transfer) error {
 	// Dedup key: chainID:txHash:logIndex
 	key := fmt.Sprintf("%s%d:%s:%d", transferPrefix, transfer.ChainID, transfer.TxHash, transfer.LogIndex)
+	// Block index key for range queries: blockidx:blockNumber:chainID:txHash:logIndex
+	blockIndexKey := fmt.Sprintf("%s%d:%d:%s:%d", blockIndexPrefix, transfer.BlockNumber, transfer.ChainID, transfer.TxHash, transfer.LogIndex)
 
 	return s.db.Update(func(txn *badgerdb.Txn) error {
 		// Check if already exists
@@ -50,7 +57,11 @@ func (s *Store) SaveTransfer(ctx context.Context, transfer *storage.Transfer) er
 				if err != nil {
 					return err
 				}
-				return txn.Set([]byte(key), data)
+				if err := txn.Set([]byte(key), data); err != nil {
+					return err
+				}
+				// Also update block index
+				return txn.Set([]byte(blockIndexKey), []byte(transfer.BlockHash))
 			}
 			// Same blockHash, already have it
 			return nil
@@ -65,7 +76,11 @@ func (s *Store) SaveTransfer(ctx context.Context, transfer *storage.Transfer) er
 			return err
 		}
 
-		return txn.Set([]byte(key), data)
+		if err := txn.Set([]byte(key), data); err != nil {
+			return err
+		}
+		// Also create block index entry (stores blockHash as value for quick lookup)
+		return txn.Set([]byte(blockIndexKey), []byte(transfer.BlockHash))
 	})
 }
 
@@ -73,32 +88,51 @@ func (s *Store) GetTransfersByBlockRange(ctx context.Context, fromBlock, toBlock
 	var transfers []*storage.Transfer
 
 	err := s.db.View(func(txn *badgerdb.Txn) error {
+		// Use block index for range queries: seek to fromBlock and iterate until toBlock
+		startKey := []byte(fmt.Sprintf("%s%d:", blockIndexPrefix, fromBlock))
+		endKey := []byte(fmt.Sprintf("%s%d:", blockIndexPrefix, toBlock+1))
+
 		it := txn.NewIterator(badgerdb.IteratorOptions{
-			Prefix: []byte(transferPrefix),
+			Prefix: []byte(blockIndexPrefix),
 		})
 		defer it.Close()
 
-		for it.Seek([]byte(transferPrefix)); it.Valid(); it.Next() {
-			item := it.Item()
-			key := string(item.Key())
-
-			if len(key) < len(transferPrefix) || key[:len(transferPrefix)] != transferPrefix {
+		// Iterate through block index entries in range
+		for it.Seek(startKey); it.Valid(); it.Next() {
+			key := it.Item().Key()
+			if bytes.Compare(key, endKey) >= 0 {
 				break
 			}
 
-			value, err := item.ValueCopy(nil)
+			// Extract transfer key from block index key: blockidx:blockNumber:chainID:txHash:logIndex
+			// Get the actual transfer from main storage
+			parts := bytes.Split(key[len(blockIndexPrefix):], []byte(":"))
+			if len(parts) < 4 {
+				continue
+			}
+
+			// Reconstruct the main transfer key
+			chainID := string(parts[1])
+			txHash := string(parts[2])
+			logIndex := string(parts[3])
+			transferKey := []byte(fmt.Sprintf("%s%s:%s:%s", transferPrefix, chainID, txHash, logIndex))
+
+			item, err := txn.Get(transferKey)
 			if err != nil {
-				return err
+				continue
+			}
+
+			data, err := item.ValueCopy(nil)
+			if err != nil {
+				continue
 			}
 
 			var transfer storage.Transfer
-			if err := json.Unmarshal(value, &transfer); err != nil {
-				return err
+			if err := json.Unmarshal(data, &transfer); err != nil {
+				continue
 			}
 
-			if transfer.BlockNumber >= fromBlock && transfer.BlockNumber <= toBlock {
-				transfers = append(transfers, &transfer)
-			}
+			transfers = append(transfers, &transfer)
 		}
 
 		return nil
@@ -116,13 +150,14 @@ func (s *Store) GetTransfersByTx(ctx context.Context, txHash string) ([]*storage
 		})
 		defer it.Close()
 
-		for it.Seek([]byte(transferPrefix)); it.Valid(); it.Next() {
+		// Iterate through all transfers and filter by txHash
+		for it.Rewind(); it.Valid(); it.Next() {
 			item := it.Item()
 			key := string(item.Key())
 
 			// Parse key: transfer:<chainID>:<txHash>:<logIndex>
 			if len(key) < len(transferPrefix) || key[:len(transferPrefix)] != transferPrefix {
-				break
+				continue
 			}
 
 			// Quick check if txHash is in the key
