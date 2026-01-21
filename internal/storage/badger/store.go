@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/NicholasAsimov/erc20-transfer-listener/internal/storage"
-	badgerdb "github.com/dgraph-io/badger/v3"
+	badgerdb "github.com/dgraph-io/badger/v4"
 )
+
+const transferPrefix = "transfer:"
 
 type Store struct {
 	db *badgerdb.DB
@@ -26,7 +29,7 @@ func NewStore(path string) (*Store, error) {
 
 func (s *Store) SaveTransfer(ctx context.Context, transfer *storage.Transfer) error {
 	// Dedup key: chainID:txHash:logIndex
-	key := fmt.Sprintf("transfer:%d:%s:%d", transfer.ChainID, transfer.TxHash, transfer.LogIndex)
+	key := fmt.Sprintf("%s%d:%s:%d", transferPrefix, transfer.ChainID, transfer.TxHash, transfer.LogIndex)
 
 	return s.db.Update(func(txn *badgerdb.Txn) error {
 		// Check if already exists
@@ -66,18 +69,20 @@ func (s *Store) SaveTransfer(ctx context.Context, transfer *storage.Transfer) er
 	})
 }
 
-func (s *Store) GetTransfersByBlockRange(ctx context.Context, fromBlock, toBlock uint64) ([]*Transfer, error) {
+func (s *Store) GetTransfersByBlockRange(ctx context.Context, fromBlock, toBlock uint64) ([]*storage.Transfer, error) {
 	var transfers []*storage.Transfer
 
 	err := s.db.View(func(txn *badgerdb.Txn) error {
-		it := txn.NewIterator(badgerdb.DefaultIteratorOptions)
+		it := txn.NewIterator(badgerdb.IteratorOptions{
+			Prefix: []byte(transferPrefix),
+		})
 		defer it.Close()
 
-		for it.Seek([]byte("transfer:")); it.Valid(); it.Next() {
+		for it.Seek([]byte(transferPrefix)); it.Valid(); it.Next() {
 			item := it.Item()
 			key := string(item.Key())
 
-			if len(key) < 9 || key[:9] != "transfer:" {
+			if len(key) < len(transferPrefix) || key[:len(transferPrefix)] != transferPrefix {
 				break
 			}
 
@@ -106,16 +111,23 @@ func (s *Store) GetTransfersByTx(ctx context.Context, txHash string) ([]*storage
 	var transfers []*storage.Transfer
 
 	err := s.db.View(func(txn *badgerdb.Txn) error {
-		it := txn.NewIterator(badgerdb.DefaultIteratorOptions)
+		it := txn.NewIterator(badgerdb.IteratorOptions{
+			Prefix: []byte(transferPrefix),
+		})
 		defer it.Close()
 
-		prefix := fmt.Sprintf("transfer:%s:", txHash)
-		for it.Seek([]byte(prefix)); it.Valid(); it.Next() {
+		for it.Seek([]byte(transferPrefix)); it.Valid(); it.Next() {
 			item := it.Item()
 			key := string(item.Key())
 
-			if len(key) < len(prefix) || key[:len(prefix)] != prefix {
+			// Parse key: transfer:<chainID>:<txHash>:<logIndex>
+			if len(key) < len(transferPrefix) || key[:len(transferPrefix)] != transferPrefix {
 				break
+			}
+
+			// Quick check if txHash is in the key
+			if !strings.Contains(key, txHash) {
+				continue
 			}
 
 			value, err := item.ValueCopy(nil)
@@ -128,7 +140,9 @@ func (s *Store) GetTransfersByTx(ctx context.Context, txHash string) ([]*storage
 				return err
 			}
 
-			transfers = append(transfers, &transfer)
+			if transfer.TxHash == txHash {
+				transfers = append(transfers, &transfer)
+			}
 		}
 
 		return nil
